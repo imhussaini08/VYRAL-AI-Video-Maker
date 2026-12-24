@@ -122,10 +122,10 @@ object Renderer {
         val speech = when {
             !narrate -> emptyList()
             key.isEmpty() -> speak(context, scenes, language)
-            else -> scenes.map {
+            else -> runCatching { scenes.map {
                 val audio = Gemini.speech(key, it)
                 if (String(audio, 0, minOf(4, audio.size)) == "RIFF") readWav(audio) else Speech(24000, 1, audio)
-            }
+            } }.getOrElse { speak(context, scenes, language) }
         }
         val pcm = ByteArrayOutputStream()
         val counts = scenes.mapIndexed { i, text ->
@@ -187,6 +187,10 @@ object Renderer {
                 for (f in 0 until frames) {
                     val c = surface.lockHardwareCanvas()
                     c.drawColor(Color.rgb(11, 18, 36))
+                    if (image == null) {
+                        val top = intArrayOf(Color.rgb(79, 55, 160), Color.rgb(20, 90, 120), Color.rgb(130, 60, 80))[n % 3]
+                        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, w.toFloat(), h * (1f + f.toFloat() / frames), top, Color.rgb(11, 18, 36), Shader.TileMode.CLAMP) })
+                    }
                     if (image != null) {
                         val scale = maxOf(w.toFloat() / image.width, h.toFloat() / image.height) * (1f + 0.08f * f / frames)
                         val dw = image.width * scale; val dh = image.height * scale

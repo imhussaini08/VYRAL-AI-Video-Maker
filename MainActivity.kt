@@ -32,16 +32,68 @@ class MainActivity : Activity() {
     }
     private fun gap() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 10) }
 
+    private fun hero(title: String, sub: String) = body.addView(TextView(this).apply {
+        text = title + "\n" + sub; textSize = 20f; setTextColor(Color.WHITE); setPadding(48, 64, 48, 64)
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(79, 55, 160), Color.rgb(22, 33, 62), Color.rgb(150, 115, 50))).apply { cornerRadius = 48f }
+    }, gap())
+
     private fun home() {
         page("VYRAL AI")
-        label("AI Video Creator Studio", 14f)
-        label("Channel: " + (current()?.optString("name") ?: "none selected") + "\nProjects: " + store.list("projects").size, 18f)
-        style(button("＋ Create new video") { images.clear(); editor(null) }, true)
-        button("My channels") { channels() }
-        button("My projects") { projects() }
-        button("Voice studio") { voices() }
-        button("AI settings") { settings() }
-        style(button("💬 AI assistant") { chat() }, true)
+        hero("Topic likho. Video taiyaar.", (current()?.optString("name") ?: "No channel yet"))
+        if (Gemini.key(this).isEmpty()) button("🔑 Step 1: Add your Gemini API key") { settings() }
+        val topic = field("Video topic, e.g. 5 morning habits")
+        val vertical = Switch(this).apply { text = "Shorts (9:16)"; setTextColor(cream); isChecked = current()?.optBoolean("vertical", true) ?: true }
+        body.addView(vertical, gap())
+        lateinit var go: Button
+        go = button("✨ Create AI video") {
+            val t = topic.text.toString().trim()
+            if (t.isEmpty()) toast("Enter a topic")
+            else {
+                val ch = current()
+                val v = vertical.isChecked
+                val length = if (v) "a YouTube Short of about 100 words" else "a YouTube video of about 600 words"
+                ask(go, "Write spoken narration for $length about: $t. Language: ${ch?.optString("language").orEmpty().ifBlank { "the language of the topic" }}. " +
+                    "Audience: ${ch?.optString("audience").orEmpty()}. Niche: ${ch?.optString("niche").orEmpty()}. Hook first, call to action last. " +
+                    "Short paragraphs separated by blank lines. Only spoken words, no headings or markdown. Do not invent facts.") { script ->
+                    val project = JSONObject().put("id", System.currentTimeMillis().toString()).put("topic", t)
+                        .put("script", script).put("vertical", v).put("channel", store.channel)
+                    store.save("projects", store.list("projects") + project)
+                    makeVideo(go, script, v, true)
+                }
+            }
+        }
+        style(go, true)
+        button("📝 Write or edit script") { images.clear(); editor(null) }
+        button("🖼 Add my photos (" + images.size + ")") { pickImages() }
+        button("🧰 AI Tools") { tools("", "") }
+        button("🖼 Thumbnail maker") { thumbnail() }
+        button("💬 AI assistant") { chat() }
+        button("📁 My projects") { projects() }
+        button("🎙 Voice studio") { voices() }
+        button("⚙ AI settings") { settings() }
+    }
+
+    private fun pickImages() = open(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+        .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 4)
+
+    private fun makeVideo(b: Button, text: String, v: Boolean, speak: Boolean) {
+        val old = b.text
+        b.isEnabled = false; b.text = "Making video, keep app open…"
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val language = current()?.optString("language").orEmpty()
+        val picked = images.toList()
+        val file = File(cacheDir, "vyral_${System.currentTimeMillis()}.mp4")
+        Thread {
+            val result = runCatching { Renderer.render(applicationContext, text, v, picked.map { loadImage(it) }, speak, language, file) }
+            runOnUiThread {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                b.isEnabled = true; b.text = old
+                result.onSuccess {
+                    pending = file
+                    open(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4").putExtra(Intent.EXTRA_TITLE, file.name), 2)
+                }.onFailure { toast("Video failed: ${it.message}") }
+            }
+        }.start()
     }
 
     private fun settings() {
@@ -93,6 +145,69 @@ class MainActivity : Activity() {
             }
         }
         button("Clear chat") { history.clear(); chat() }
+    }
+
+    private fun tools(topic: String, output: String) {
+        page("AI Tools")
+        val input = field("Topic or paste your script", topic)
+        listOf(
+            "🎯 Titles and hashtags" to "Write 5 YouTube titles and 15 hashtags for",
+            "🪝 10 viral-style hooks" to "Write 10 opening hooks for",
+            "📄 Description and tags" to "Write a YouTube description and search tags for",
+            "📅 30-day content plan" to "Make a 30-day YouTube content plan, one line per day, for",
+            "✍ Improve my script" to "Improve the pacing and retention of this script without adding facts:",
+            "🌐 Translate to Hindi" to "Translate into natural spoken Hindi:",
+            "🎬 Scene and B-roll list" to "Make a scene-by-scene shot and B-roll list for"
+        ).forEach { (name, task) ->
+            lateinit var b: Button
+            b = button(name) {
+                val t = input.text.toString().trim()
+                if (t.isEmpty()) toast("Enter a topic or script")
+                else ask(b, "$task\n$t\nReply in plain text. Do not invent facts. Channel niche: ${current()?.optString("niche").orEmpty()}") { a ->
+                    if (input.isAttachedToWindow) tools(t, a)
+                }
+            }
+        }
+        if (output.isNotEmpty()) {
+            label(output)
+            button("Share / copy result") {
+                open(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, output), "Share"))
+            }
+        }
+    }
+
+    private fun thumbnail() {
+        page("Thumbnail maker")
+        val title = field("Big title, few words")
+        button("Choose photo (" + images.size + " selected)") { pickImages() }
+        button("Create thumbnail") {
+            val words = title.text.toString().trim().uppercase()
+            if (words.isEmpty()) { toast("Enter a title"); return@button }
+            runCatching {
+                val bmp = android.graphics.Bitmap.createBitmap(1280, 720, android.graphics.Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(bmp)
+                val paint = android.text.TextPaint(1)
+                paint.shader = android.graphics.LinearGradient(0f, 0f, 1280f, 720f, Color.rgb(79, 55, 160), Color.rgb(11, 18, 36), android.graphics.Shader.TileMode.CLAMP)
+                c.drawPaint(paint)
+                paint.shader = null
+                images.lastOrNull()?.let { uri ->
+                    val photo = loadImage(uri)
+                    val k = maxOf(1280f / photo.width, 720f / photo.height)
+                    c.drawBitmap(photo, null, android.graphics.RectF((1280 - photo.width * k) / 2, (720 - photo.height * k) / 2,
+                        (1280 + photo.width * k) / 2, (720 + photo.height * k) / 2), null)
+                    c.drawColor(Color.argb(90, 0, 0, 0))
+                }
+                paint.color = Color.rgb(255, 214, 80); paint.textSize = 120f; paint.isFakeBoldText = true
+                paint.setShadowLayer(12f, 0f, 6f, Color.BLACK)
+                val layout = android.text.StaticLayout.Builder.obtain(words, 0, words.length, paint, 1160).setMaxLines(4).build()
+                c.translate(60f, (720f - layout.height) / 2)
+                layout.draw(c)
+                val file = File(cacheDir, "thumb_${System.currentTimeMillis()}.png")
+                file.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                pending = file
+                open(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/png").putExtra(Intent.EXTRA_TITLE, file.name), 2)
+            }.onFailure { toast("Thumbnail failed: ${it.message}") }
+        }
     }
 
     private fun loadImage(u: Uri) = BitmapFactory.Options().let { o ->
@@ -223,25 +338,10 @@ class MainActivity : Activity() {
         body.addView(narrate)
         lateinit var export: Button
         export = button("Export video (MP4)") {
-            val text = script.text.toString()
-            if (text.isBlank()) { toast("Write a script first"); return@button }
-            export.isEnabled = false; export.text = "Rendering…"
-            val v = vertical.isChecked
-            val speak = narrate.isChecked
-            val language = ch?.optString("language").orEmpty()
-            val picked = images.toList()
-            val file = File(cacheDir, "vyral_${System.currentTimeMillis()}.mp4")
-            Thread {
-                val result = runCatching { Renderer.render(applicationContext, text, v, picked.map { loadImage(it) }, speak, language, file) }
-                runOnUiThread {
-                    export.isEnabled = true; export.text = "Export video (MP4)"
-                    result.onSuccess {
-                        pending = file
-                        open(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4").putExtra(Intent.EXTRA_TITLE, file.name), 2)
-                    }.onFailure { toast("Render failed: ${it.message}") }
-                }
-            }.start()
+            if (script.text.isBlank()) toast("Write a script first")
+            else makeVideo(export, script.text.toString(), vertical.isChecked, narrate.isChecked)
         }
+        style(export, true)
     }
 
     private fun open(i: Intent, code: Int = 0) {
@@ -312,7 +412,7 @@ class MainActivity : Activity() {
             if (result != RESULT_OK || data == null) return
             val clip = data.clipData
             if (clip != null) for (i in 0 until clip.itemCount) images.add(clip.getItemAt(i).uri) else data.data?.let { images.add(it) }
-            toast("${images.size} images added. They will appear in the exported video.")
+            toast("${images.size} photos added")
             return
         }
         val uri = data?.data
@@ -323,7 +423,9 @@ class MainActivity : Activity() {
                 voices()
             } else {
                 contentResolver.openOutputStream(uri)!!.use { o -> pending!!.inputStream().use { it.copyTo(o) } }
-                toast("Video exported")
+                AlertDialog.Builder(this).setMessage("Saved.").setNegativeButton("Close", null).setPositiveButton("Open") { _, _ ->
+                    open(Intent(Intent.ACTION_VIEW).setDataAndType(uri, if (pending!!.name.endsWith(".png")) "image/png" else "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                }.show()
             }
         }.onFailure { toast("File error: ${it.message}") }
     }
