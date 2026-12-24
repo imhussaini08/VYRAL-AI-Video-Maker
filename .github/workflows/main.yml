@@ -19,15 +19,38 @@ jobs:
         run: |
           set -o pipefail
           f=$(find . -name settings.gradle.kts | head -n 1)
-          if [ -z "$f" ]; then echo "Project files not found" | tee build.log; exit 1; fi
           cd "$(dirname "$f")"
-          gradle assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vyral-debug-apk
-          path: '**/build/outputs/apk/debug/*.apk'
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
+          if [ ! -f app/src/main/java/com/vyral/ai/MainActivity.kt ]; then
+            echo "MainActivity.kt missing. Files found:"
+            find . -type f -not -path './.git/*'
+            exit 1
+          fi
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.vyral.ai"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.vyral.ai"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "0.1"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          gradle assembleDebug
